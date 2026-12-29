@@ -15,7 +15,8 @@ const G = {
   level: 'medium',
   puzzle: [], solution: [], board: [], fixed: [],
   selected: -1,          // 当前选中格
-  notes: [],             // 候选笔记（不对外主推，保留扩展）
+  notes: [],             // 草稿候选数字：81 个 Set，与 G.board 完全独立、互不覆盖
+  noteMode: false,       // false=正式填写 / true=草稿模式
   mistakes: 0,
   seconds: 0,
   timerId: null,
@@ -43,6 +44,16 @@ function loadStats() {
   catch (e) { return {}; }
 }
 function saveStats(st) { localStorage.setItem(STATS_KEY, JSON.stringify(st)); }
+
+/* ---------- 草稿数据（与正式答案 G.board 完全分离） ---------- */
+function emptyNotes() { return Array.from({ length: 81 }, () => new Set()); }
+function serializeNotes() { return G.notes.map(s => [...s]); }
+function restoreNotes(raw) {
+  if (!Array.isArray(raw) || raw.length !== 81) return emptyNotes();
+  return raw.map(a => new Set(
+    Array.isArray(a) ? a.filter(v => Number.isInteger(v) && v >= 1 && v <= 9) : []
+  ));
+}
 
 /* ---------- 开始界面 ---------- */
 function renderStats() {
@@ -91,7 +102,8 @@ function newGame(level) {
   G.solution = solution;
   G.board = puzzle.slice();
   G.fixed = puzzle.map(v => v !== 0);
-  G.notes = new Array(81).fill('').map(() => new Set());
+  G.notes = emptyNotes();
+  G.noteMode = false;
   G.selected = -1;
   G.mistakes = 0;
   G.seconds = 0;
@@ -100,6 +112,7 @@ function newGame(level) {
   G.undoStack = [];
   buildBoard();
   buildNumpad();
+  setNoteMode(false, true);
   $('modeInfo').textContent = `${LEVELS[level].name} · ${clues} 提示`;
   updateHud();
   startTimer();
@@ -145,16 +158,27 @@ function buildBoard() {
     cell.textContent = G.board[i] || '';
     board.appendChild(cell);
   }
-  board.addEventListener('click', onCellClick);
+  board.onclick = onCellClick;   // 赋值式绑定，避免多次新局重复累积监听器
+  refreshBoard();
+}
+
+// 草稿：9 个候选位按 1-9 固定排布成 3x3 小字，空位留白
+function notesHtml(i) {
+  const s = G.notes[i];
+  if (!s || s.size === 0) return '';
+  let out = '<div class="cand">';
+  for (let n = 1; n <= 9; n++) out += `<span>${s.has(n) ? n : ''}</span>`;
+  return out + '</div>';
 }
 
 function onCellClick(e) {
   const cell = e.target.closest('.cell');
   if (!cell || G.paused || G.over) return;
   const idx = +cell.dataset.idx;
-  if (G.fixed[idx]) { G.selected = -1; refreshBoard(); return; }
+  if (G.fixed[idx]) { G.selected = -1; refreshBoard(); refreshNumpad(); return; }
   G.selected = G.selected === idx ? -1 : idx;
   refreshBoard();
+  refreshNumpad();
 }
 
 // 冲突检测：与同行/列/宫的其它相同数字
@@ -198,7 +222,12 @@ function refreshBoard() {
     cell.classList.toggle('same', G.selected >= 0 && i !== G.selected && v !== 0 && v === selVal);
     cell.classList.remove('user');
     if (v && !G.fixed[i]) cell.classList.add('user');
-    cell.textContent = v || '';
+    const hasNotes = !v && G.notes[i] && G.notes[i].size > 0;
+    cell.classList.toggle('has-notes', !!hasNotes);
+    // 正式数字优先显示；草稿只在该格无正式数字时呈现，两套数据互不覆盖
+    if (v) cell.textContent = v;
+    else if (hasNotes) cell.innerHTML = notesHtml(i);
+    else cell.textContent = '';
   });
 }
 
@@ -229,6 +258,7 @@ function buildNumpad() {
   }
   const undo = document.createElement('button');
   undo.className = 'num act';
+  undo.id = 'eraseBtn';
   undo.textContent = '⌫ 擦除';
   undo.addEventListener('click', eraseCell);
   pad.appendChild(undo);
@@ -236,19 +266,23 @@ function buildNumpad() {
 }
 
 function refreshNumpad() {
+  const selNotes = G.selected >= 0 ? G.notes[G.selected] : null;
   document.querySelectorAll('#numpad .num[data-v]').forEach(b => {
     const v = +b.dataset.v;
     const rem = remainingCount(v);
     b.querySelector('.rem').textContent = rem > 0 ? rem : '';
     b.classList.toggle('done', rem <= 0);
+    // 草稿模式下，高亮当前格已记下的候选数字
+    b.classList.toggle('noted', G.noteMode && !!selNotes && selNotes.has(v));
   });
 }
 
 function inputNumber(v) {
   if (G.paused || G.over) return;
-  if (G.selected < 0) { toast('请先点击一个空格'); return; }
+  if (G.selected < 0) { toast('请先点击一个格子'); return; }
   const idx = G.selected;
   if (G.fixed[idx]) return;
+  if (G.noteMode) return toggleNote(idx, v);
   const prev = G.board[idx];
   if (prev === v) return;
   G.undoStack.push({ idx, prev });
@@ -267,6 +301,7 @@ function inputNumber(v) {
 
 function eraseCell() {
   if (G.paused || G.over) return;
+  if (G.noteMode) return clearCellNotes();
   if (G.selected < 0) return;
   const idx = G.selected;
   if (G.fixed[idx] || !G.board[idx]) return;
@@ -277,14 +312,72 @@ function eraseCell() {
   saveProgress();
 }
 
+/* ---------- 草稿：模式切换 / 增删 / 清除 ---------- */
+function setNoteMode(on, silent) {
+  G.noteMode = !!on;
+  [...$('modeSeg').children].forEach(b =>
+    b.classList.toggle('on', (b.dataset.mode === 'note') === G.noteMode));
+  $('numpad').classList.toggle('note-mode', G.noteMode);
+  const er = $('eraseBtn');
+  if (er) er.textContent = G.noteMode ? '⌫ 清草稿' : '⌫ 擦除';
+  refreshNumpad();
+  if (!silent) {
+    toast(G.noteMode ? '✏️ 草稿模式：点数字添加 / 再点一次移除' : '✍️ 正式填写模式');
+    saveProgress();
+  }
+}
+
+// 草稿只写 G.notes，绝不触碰 G.board —— 因此不参与冲突提示、检查答案与完成判定
+function toggleNote(idx, v) {
+  if (G.fixed[idx]) return;
+  if (G.board[idx]) { toast('该格已有正式数字，先擦除再记草稿'); return; }
+  G.undoStack.push({ kind: 'note', idx, snap: [...G.notes[idx]] });
+  const s = G.notes[idx];
+  if (s.has(v)) s.delete(v); else s.add(v);
+  refreshBoard();
+  refreshNumpad();
+  saveProgress();
+}
+
+function clearCellNotes() {
+  if (G.selected < 0) { toast('请先点击一个格子'); return; }
+  const idx = G.selected;
+  if (!G.notes[idx] || G.notes[idx].size === 0) { toast('该格没有草稿'); return; }
+  G.undoStack.push({ kind: 'note', idx, snap: [...G.notes[idx]] });
+  G.notes[idx].clear();
+  refreshBoard();
+  refreshNumpad();
+  saveProgress();
+  toast('已清除本格草稿');
+}
+
+function clearAllNotes() {
+  const total = G.notes.reduce((n, s) => n + s.size, 0);
+  if (!total) { toast('当前没有草稿'); return; }
+  G.undoStack.push({ kind: 'notesAll', snap: serializeNotes() });
+  G.notes = emptyNotes();
+  refreshBoard();
+  refreshNumpad();
+  saveProgress();
+  toast(`已清空全部 ${total} 个草稿，可点「撤销」恢复`);
+}
+
 /* ---------- 操作按钮 ---------- */
-$('numpad'); // 占位
+$('modeSeg').addEventListener('click', e => {
+  const b = e.target.closest('button');
+  if (!b) return;
+  setNoteMode(b.dataset.mode === 'note');
+});
+$('clearCellNotesBtn').addEventListener('click', clearCellNotes);
+$('clearAllNotesBtn').addEventListener('click', clearAllNotes);
 
 $('undoBtn').addEventListener('click', () => {
   if (G.paused || G.over) return;
   const op = G.undoStack.pop();
   if (!op) { toast('没有可撤销的操作'); return; }
-  G.board[op.idx] = op.prev;
+  if (op.kind === 'notesAll') G.notes = restoreNotes(op.snap);
+  else if (op.kind === 'note') G.notes[op.idx] = new Set(op.snap || []);
+  else G.board[op.idx] = op.prev;   // 兼容旧存档里无 kind 的正式填数记录
   refreshBoard();
   refreshNumpad();
   saveProgress();
@@ -314,7 +407,7 @@ $('checkBtn').addEventListener('click', () => {
 
 $('resetBtn').addEventListener('click', () => {
   if (G.paused || G.over) return;
-  if (!confirm('清空所有已填数字，恢复到初始题目？')) return;
+  if (!confirm('清空所有已填数字，恢复到初始题目？（草稿会保留）')) return;
   G.board = G.puzzle.slice();
   G.undoStack = [];
   G.selected = -1;
@@ -343,6 +436,7 @@ document.addEventListener('keydown', e => {
   if (e.key === 'Escape') { setPaused(!G.paused); return; }
   if (G.paused || G.over) return;
   if (e.key >= '1' && e.key <= '9') { inputNumber(+e.key); return; }
+  if (e.key === 'n' || e.key === 'N') { setNoteMode(!G.noteMode); return; }
   if (e.key === 'Backspace' || e.key === 'Delete' || e.key === '0') { eraseCell(); return; }
   if (e.key.startsWith('Arrow') && G.selected >= 0) {
     const moves = { ArrowUp: -9, ArrowDown: 9, ArrowLeft: -1, ArrowRight: 1 };
@@ -385,6 +479,8 @@ function saveProgress() {
   if (G.over) return;
   localStorage.setItem(PROGRESS_KEY, JSON.stringify({
     level: G.level, board: G.board, puzzle: G.puzzle, solution: G.solution,
+    // 草稿与正式答案作为两个独立字段分别保存，互不覆盖
+    notes: serializeNotes(), noteMode: G.noteMode,
     mistakes: G.mistakes, seconds: G.seconds, undo: G.undoStack, ts: Date.now(),
   }));
 }
@@ -397,10 +493,11 @@ function tryResume() {
     if (Date.now() - p.ts > 86400000) { localStorage.removeItem(PROGRESS_KEY); return false; }
     G.level = p.level; G.board = p.board; G.puzzle = p.puzzle; G.solution = p.solution;
     G.fixed = p.puzzle.map(v => v !== 0);
-    G.notes = new Array(81).fill('').map(() => new Set());
+    G.notes = restoreNotes(p.notes);          // 旧存档无 notes 时自动得到空草稿
     G.mistakes = p.mistakes; G.seconds = p.seconds; G.undoStack = p.undo || [];
     G.selected = -1; G.paused = false; G.over = false;
     buildBoard(); buildNumpad();
+    setNoteMode(!!p.noteMode, true);
     $('modeInfo').textContent = `${LEVELS[G.level].name} · 继续上局`;
     updateHud(); startTimer();
     return true;
@@ -427,7 +524,21 @@ $('installBtn').addEventListener('click', async () => {
   $('installBtn').classList.add('hidden');
 });
 if ('serviceWorker' in navigator && location.protocol.startsWith('http')) {
-  navigator.serviceWorker.register('sw.js').catch(() => {});
+  navigator.serviceWorker.register('sw.js').then(reg => {
+    reg.update();
+    // 检测到新版本且已有旧 controller 时自动刷新一次，避免长期停留在旧缓存
+    reg.addEventListener('updatefound', () => {
+      const nw = reg.installing;
+      if (!nw) return;
+      nw.addEventListener('statechange', () => {
+        if (nw.state === 'activated' && navigator.serviceWorker.controller &&
+            !sessionStorage.getItem('sudoku_sw_reloaded')) {
+          sessionStorage.setItem('sudoku_sw_reloaded', '1');
+          location.reload();
+        }
+      });
+    });
+  }).catch(() => {});
 }
 
 /* ---------- 启动 ---------- */

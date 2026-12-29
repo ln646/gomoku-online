@@ -131,11 +131,15 @@ body {
 .cell.wrong-mark { text-decoration: line-through; text-decoration-color: rgba(255,123,123,.7); }
 .cell .cand {
   position: absolute; inset: 2px;
-  display: grid; grid-template-columns: repeat(3, 1fr);
-  font-size: clamp(7px, 1.8vw, 10px); font-weight: 400; line-height: 1.25;
+  display: grid; grid-template-columns: repeat(3, 1fr); grid-template-rows: repeat(3, 1fr);
+  font-size: clamp(8px, 2vw, 11px); font-weight: 500; line-height: 1;
   color: var(--muted);
   align-items: center; justify-items: center;
+  pointer-events: none;   /* 透传点击到格子本身 */
 }
+.cell .cand span { color: #93a2ba; }
+.cell.sel .cand span { color: #d3deec; }
+.cell.has-notes .cand { opacity: .95; }
 
 /* ---------- 数字键盘 ---------- */
 .numpad {
@@ -157,6 +161,24 @@ body {
 }
 .numpad .num.done { opacity: .35; }
 .numpad .act { background: transparent; border: 1px solid rgba(255,255,255,.18); color: var(--muted); font-size: 14px; font-weight: 600; }
+
+/* ---------- 草稿模式：切换与清除 ---------- */
+.note-bar {
+  width: min(94vw, 540px);
+  display: flex; flex-direction: column; gap: 8px;
+}
+.mode-seg button { font-size: 13px; }
+.note-actions { display: flex; gap: 8px; }
+.note-actions .btn { flex: 1; font-size: 13px; padding: 9px 6px; }
+.numpad.note-mode .num[data-v] {
+  background: #35405a;
+  border: 1px dashed rgba(232,162,60,.5);
+}
+.numpad.note-mode .num[data-v].noted {
+  background: rgba(232,162,60,.22);
+  border: 1px solid var(--accent);
+  color: var(--accent);
+}
 
 .controls { display: flex; gap: 10px; flex-wrap: wrap; justify-content: center; width: min(94vw, 540px); }
 .controls .btn { flex: 1; min-width: 80px; }
